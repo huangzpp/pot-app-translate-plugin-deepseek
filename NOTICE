@@ -1,0 +1,31 @@
+Pot DeepSeek 翻译插件（二次开发版）
+Copyright (C) 2026 huangzpp
+
+本作品是对下列原作品的衍生修改（derivative work）：
+
+    pot-app-translate-plugin-deepseek
+    Copyright (C) 2025 Tzulao55
+    https://github.com/Tzulao55/pot-app-translate-plugin-deepseek
+
+原作品以 GNU General Public License v3.0 授权发布。依据 GPL-3.0 第 5 条，
+本衍生作品同样以 GNU General Public License v3.0 授权发布，完整许可条款见
+本目录下的 LICENSE 文件。
+
+主要修改内容（GPL-3.0 第 5 条 a 项要求的修改说明）：
+
+  1. 将模型名从已停用的 deepseek-chat / deepseek-reasoner 迁移到
+     deepseek-flash / deepseek-v4-pro，并支持自定义模型名。
+  2. 新增思考模式开关（thinking.type）与推理强度（reasoning_effort）控制，
+     默认关闭思考模式；在思考模式下不再发送无效的 temperature 等参数。
+  3. max_tokens 由固定 2000 改为按输入长度动态计算。
+  4. 新增长文本自动分段翻译，并在分段时保留原文首尾空白，逐段回显。
+  5. 语言代码转换为自然语言名称后再拼入提示词；提示词重写。
+  6. 新增自定义 API Base、自定义提示词、分段字符数等配置项。
+  7. 新增 HTTP 错误分类提示与空译文、截断、仅返回思维链等异常处理。
+  8. 重写输出引号清洗逻辑，避免误删原文自带的引号。
+  9. 新增本地单元测试（test/）与 GitHub Actions 打包配置。
+
+本程序为自由软件，按 GNU 通用公共许可证第 3 版发布；本程序不提供任何担保，
+包括适销性或特定用途适用性的默示担保。详见 LICENSE。
+
+SPDX-License-Identifier: GPL-3.0-only

@@ -1,0 +1,11 @@
+# 统一使用 LF，避免在 Linux CI 上因 CRLF 出问题
+* text=auto eol=lf
+
+# 二进制
+*.potext binary
+*.zip binary
+*.png binary
+
+# 图标与文档
+*.svg text
+*.md text
