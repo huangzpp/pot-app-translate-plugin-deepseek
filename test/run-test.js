@@ -65,7 +65,7 @@ function okReply(content) {
         const m = mockUtils(() => okReply("你好"));
         await checkAsync("默认配置：model=deepseek-flash、关闭思考、带 temperature", async () => {
             await plugin.translate("Hello", "en", "zh", {
-                config: { apiKey: "sk-test" },
+                config: { apiKey: "sk-test", enablePhonetic: "false" },
                 utils: m.utils
             });
             const body = m.calls[0].init.body.payload;
@@ -81,7 +81,7 @@ function okReply(content) {
         const m = mockUtils(() => okReply("你好"));
         await checkAsync("思考模式 high：带 reasoning_effort，且不发送 temperature", async () => {
             await plugin.translate("Hello", "en", "zh", {
-                config: { apiKey: "sk-test", thinking: "high" },
+                config: { apiKey: "sk-test", thinking: "high", enablePhonetic: "false" },
                 utils: m.utils
             });
             const body = m.calls[0].init.body.payload;
@@ -106,7 +106,7 @@ function okReply(content) {
         const m = mockUtils(() => okReply("你好"));
         await checkAsync("temperature 非法值时回退 1.3", async () => {
             await plugin.translate("Hello", "en", "zh", {
-                config: { apiKey: "sk-test", temperature: "abc" },
+                config: { apiKey: "sk-test", temperature: "abc", enablePhonetic: "false" },
                 utils: m.utils
             });
             assert.strictEqual(m.calls[0].init.body.payload.temperature, 1.3);
@@ -174,7 +174,7 @@ function okReply(content) {
         const m = mockUtils(() => okReply("你好"));
         let called = false;
         await plugin.translate("Hello", "en", "zh", {
-            config: { apiKey: "sk-test" },
+            config: { apiKey: "sk-test", enablePhonetic: "false" },
             utils: m.utils,
             setResult: () => { called = true; }
         });
@@ -317,9 +317,47 @@ function okReply(content) {
                 return okReply("ok");
             }
         };
-        const out = await plugin.translate("Hi", "en", "zh", { config: { apiKey: "k" }, utils });
+        const out = await plugin.translate("Hi", "en", "zh", { config: { apiKey: "k", enablePhonetic: "false" }, utils });
         assert.strictEqual(hit, 1);
         assert.strictEqual(out, "ok");
+    });
+
+    console.log("\n[8] 英语单词音标与英/美发音");
+
+    check("识别英文单词与短语边界", () => {
+        assert.strictEqual(plugin.isEnglishWordOrPhrase("Orchestrator", "auto", "en"), true);
+        assert.strictEqual(plugin.isEnglishWordOrPhrase("well-known", "en", "en"), true);
+        assert.strictEqual(plugin.isEnglishWordOrPhrase("machine learning", "auto", "en"), true);
+        assert.strictEqual(plugin.isEnglishWordOrPhrase("This is a full sentence.", "en", "en"), false);
+        assert.strictEqual(plugin.isEnglishWordOrPhrase("编排器", "auto", "zh"), false);
+    });
+
+    await checkAsync("英文单词返回 pronunciations（英/美音标+音频）与 explanations", async () => {
+        const m = mockUtils((url) => {
+            if (url.includes("translate.googleapis.com")) {
+                return { ok: true, status: 200, data: [0xff, 0xf3, 0x84, 0xc4] };
+            }
+            return okReply(JSON.stringify({
+                uk: "/ˈɔːkɪstreɪtə(r)/",
+                us: "/ˈɔːrkɪstreɪtər/",
+                explanations: [{ trait: "n.", explains: ["编排器；协调器"] }],
+                associations: ["复数 orchestrators"]
+            }));
+        });
+        const out = await plugin.translate("Orchestrator", "auto", "zh", {
+            config: { apiKey: "sk-test" },
+            detect: "en",
+            utils: m.utils
+        });
+        assert.strictEqual(typeof out, "object");
+        assert.strictEqual(out.pronunciations.length, 2);
+        assert.strictEqual(out.pronunciations[0].region, "英");
+        assert.strictEqual(out.pronunciations[0].symbol, "/ˈɔːkɪstreɪtə(r)/");
+        assert.deepStrictEqual(out.pronunciations[0].voice, [0xff, 0xf3, 0x84, 0xc4]);
+        assert.strictEqual(out.pronunciations[1].region, "美");
+        assert.strictEqual(out.pronunciations[1].symbol, "/ˈɔːrkɪstreɪtər/");
+        assert.strictEqual(out.explanations[0].trait, "n.");
+        assert.strictEqual(out.explanations[0].explains[0], "编排器；协调器");
     });
 
     console.log("\n----------------------------------------");

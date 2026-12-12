@@ -56,6 +56,16 @@
       "default": "3000"
     },
     {
+      "key": "enablePhonetic",
+      "display": "英语单词音标与英/美发音",
+      "type": "select",
+      "options": {
+        "true": "开启（推荐 · 显示 IPA 音标与英/美发音）",
+        "false": "关闭（仅纯文本翻译）"
+      },
+      "default": "true"
+    },
+    {
       "key": "prompt",
       "display": "自定义系统提示词（可选，支持 {target} / {source} 占位符）",
       "type": "input"

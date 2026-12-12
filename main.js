@@ -41,7 +41,7 @@
  *  8. 错误分类提示（401/402/429/5xx），不再只丢一坨 JSON。
  */
 
-var PLUGIN_VERSION = "2.0.0";
+var PLUGIN_VERSION = "2.1.0";
 
 var DEFAULT_API_BASE = "https://api.deepseek.com";
 var DEFAULT_MODEL = "deepseek-flash";
@@ -419,6 +419,149 @@ function estimateMaxTokens(chunk, thinking) {
 }
 
 /* ------------------------------------------------------------------ *
+ * 英语单词词典（IPA 音标 + Google TTS 英/美发音）
+ * ------------------------------------------------------------------ */
+var GOOGLE_TTS_ENDPOINT = "https://translate.googleapis.com/translate_tts";
+
+function isEnglishWordOrPhrase(text, from, detect) {
+    var trimmed = String(text == null ? "" : text).trim();
+    if (!trimmed || trimmed.length > 45 || /[\r\n]/.test(trimmed)) {
+        return false;
+    }
+    var src = (detect && detect !== "auto") ? String(detect).toLowerCase() : String(from || "auto").toLowerCase();
+    if (src !== "en" && src !== "auto") {
+        return false;
+    }
+    // 仅匹配英文单词或简短词组（最多 3 个词，允许连字符和撇号）
+    if (!/^[A-Za-z][A-Za-z'\-]*(?:\s+[A-Za-z][A-Za-z'\-]*){0,2}$/.test(trimmed)) {
+        return false;
+    }
+    return true;
+}
+
+function buildDictionaryPrompt(target) {
+    return [
+        "You are an authoritative bilingual English dictionary. Analyze the user's English word or short phrase and output ONLY a valid JSON object (no markdown fences, no extra text).",
+        "Translate definitions into " + target + ".",
+        "Required JSON schema:",
+        "{",
+        '  "uk": "/IPA_UK/",',
+        '  "us": "/IPA_US/",',
+        '  "explanations": [',
+        '    { "trait": "n./v./adj./adv./prep./phrase.", "explains": ["main concise meaning in ' + target + '", "optional secondary meanings"] }',
+        "  ],",
+        '  "associations": ["optional inflections like plural/past/comparative in ' + target + '"]',
+        "}",
+        "Rules:",
+        "1. Both uk and us must be standard IPA wrapped in slashes /.../.",
+        "2. Group meanings by part of speech in explanations; keep explains[0] concise and accurate.",
+        "3. If no inflections apply, set associations to []."
+    ].join("\n");
+}
+
+function parseDictionaryJson(raw) {
+    if (!raw || typeof raw !== "string") return null;
+    var cleaned = raw.trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+    var start = cleaned.indexOf("{");
+    var end = cleaned.lastIndexOf("}");
+    if (start === -1 || end <= start) return null;
+    try {
+        var obj = JSON.parse(cleaned.slice(start, end + 1));
+        if (!obj || typeof obj !== "object") return null;
+        if (!Array.isArray(obj.explanations) || obj.explanations.length === 0) return null;
+        return obj;
+    } catch (e) {
+        return null;
+    }
+}
+
+async function fetchGoogleTtsVoice(fetchImpl, word, tl) {
+    try {
+        var res = await fetchImpl(GOOGLE_TTS_ENDPOINT, {
+            method: "GET",
+            query: {
+                ie: "UTF-8",
+                client: "tw-ob",
+                tl: tl,
+                ttsspeed: "1",
+                total: "1",
+                idx: "0",
+                textlen: String(word.length),
+                q: word
+            },
+            headers: {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "Referer": "https://translate.google.com/"
+            },
+            responseType: 3 // Tauri ResponseType.Binary
+        });
+        if (res && res.ok && res.data && res.data.length > 0) {
+            return Array.from(res.data);
+        }
+    } catch (e) {
+        // 音频拉取失败时静默降级，保证音标和释义仍正常显示
+    }
+    return "";
+}
+
+function buildDictResult(parsed, ukVoice, usVoice) {
+    var pronunciations = [];
+    var ukSymbol = parsed.uk ? String(parsed.uk).trim() : "";
+    var usSymbol = parsed.us ? String(parsed.us).trim() : "";
+
+    if (ukSymbol || (ukVoice && ukVoice.length > 0)) {
+        pronunciations.push({
+            region: "英",
+            symbol: ukSymbol,
+            voice: ukVoice || ""
+        });
+    }
+    if (usSymbol || (usVoice && usVoice.length > 0)) {
+        pronunciations.push({
+            region: "美",
+            symbol: usSymbol,
+            voice: usVoice || ""
+        });
+    }
+
+    var explanations = [];
+    for (var i = 0; i < parsed.explanations.length; i++) {
+        var item = parsed.explanations[i];
+        if (!item || !Array.isArray(item.explains) || item.explains.length === 0) continue;
+        var explains = [];
+        for (var j = 0; j < item.explains.length; j++) {
+            var exp = String(item.explains[j] == null ? "" : item.explains[j]).trim();
+            if (exp) explains.push(exp);
+        }
+        if (explains.length > 0) {
+            explanations.push({
+                trait: String(item.trait == null ? "" : item.trait).trim(),
+                explains: explains
+            });
+        }
+    }
+
+    if (explanations.length === 0) return null;
+
+    var associations = [];
+    if (Array.isArray(parsed.associations)) {
+        for (var k = 0; k < parsed.associations.length; k++) {
+            var assoc = String(parsed.associations[k] == null ? "" : parsed.associations[k]).trim();
+            if (assoc) associations.push(assoc);
+        }
+    }
+
+    return {
+        pronunciations: pronunciations,
+        explanations: explanations,
+        associations: associations
+    };
+}
+
+/* ------------------------------------------------------------------ *
  * 主函数
  * ------------------------------------------------------------------ */
 async function translate(text, from, to, options) {
@@ -448,6 +591,48 @@ async function translate(text, from, to, options) {
     var target = langName(to) || "English";
     var sourceCode = (detect && detect !== "auto") ? detect : from;
     var source = langName(sourceCode);
+
+    var endpoint = resolveEndpoint(config.apiBase);
+    var fetchImpl = getFetch(utils);
+
+    // 英语单词/短语模式：未关闭音标开关且未配置自定义提示词时，并发获取 IPA 音标释义与 Google TTS 英/美发音
+    var enablePhonetic = String(config.enablePhonetic == null ? "true" : config.enablePhonetic).trim() !== "false";
+    var hasCustomPrompt = !!(config.prompt && String(config.prompt).trim());
+    if (enablePhonetic && !hasCustomPrompt && isEnglishWordOrPhrase(text, from, detect)) {
+        var word = String(text).trim();
+        var dictPayload = buildPayload({
+            model: model,
+            systemPrompt: buildDictionaryPrompt(target),
+            text: word,
+            maxTokens: 1024,
+            thinking: "disabled",
+            temperature: 0.3
+        });
+
+        var dictPromise = fetchImpl(endpoint, buildRequestInit(dictPayload, apiKey))
+            .then(unwrapResponse);
+        var ukVoicePromise = fetchGoogleTtsVoice(fetchImpl, word, "en-GB");
+        var usVoicePromise = fetchGoogleTtsVoice(fetchImpl, word, "en-US");
+
+        var settled = await Promise.all([dictPromise, ukVoicePromise, usVoicePromise]);
+        var dictRes = settled[0];
+        var ukVoice = settled[1];
+        var usVoice = settled[2];
+
+        if (!dictRes.ok) {
+            throw describeHttpError(dictRes.status, dictRes.data);
+        }
+        var dictChoice = dictRes.data && dictRes.data.choices && dictRes.data.choices[0];
+        var dictContent = dictChoice && dictChoice.message && dictChoice.message.content;
+        var parsedDict = parseDictionaryJson(dictContent);
+        if (parsedDict) {
+            var dictResult = buildDictResult(parsedDict, ukVoice, usVoice);
+            if (dictResult) {
+                return dictResult;
+            }
+        }
+        // 若 JSON 解析失败，自动回退到标准文本翻译流程
+    }
 
     var systemPrompt = buildSystemPrompt(target, source, config.prompt);
     var endpoint = resolveEndpoint(config.apiBase);
@@ -529,6 +714,9 @@ if (typeof module !== "undefined" && module.exports) {
         buildSystemPrompt: buildSystemPrompt,
         cleanOutput: cleanOutput,
         langName: langName,
+        isEnglishWordOrPhrase: isEnglishWordOrPhrase,
+        parseDictionaryJson: parseDictionaryJson,
+        buildDictResult: buildDictResult,
         PLUGIN_VERSION: PLUGIN_VERSION
     };
 }
